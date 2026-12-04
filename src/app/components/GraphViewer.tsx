@@ -25,6 +25,9 @@ import FullscreenExitIcon from "@mui/icons-material/FullscreenExit";
 import DarkModeOutlinedIcon from "@mui/icons-material/DarkModeOutlined";
 import LightModeOutlinedIcon from "@mui/icons-material/LightModeOutlined";
 import { alpha } from "@mui/material/styles";
+import FocusTrap from "@mui/material/Unstable_TrapFocus";
+import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
+import VisibilityOffOutlinedIcon from "@mui/icons-material/VisibilityOffOutlined";
 import SearchIcon from "@mui/icons-material/Search";
 import DeleteIcon from "@mui/icons-material/Delete";
 import Fuse from "fuse.js";
@@ -137,6 +140,9 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
   const [showLabels, setShowLabels] = useState(false);
   const [showLinkLabels, setShowLinkLabels] = useState(false);
   const [showHighlight, setShowHighlight] = useState(true);
+  const [graphOnly, setGraphOnly] = useState(false);
+  const fillWindow = isFullscreen || graphOnly;
+  const controlsToggleRef = useRef<HTMLButtonElement>(null);
   const graphRef = useRef<any>();
   const fitPending = useRef(true);
   const extraRenderers = useMemo(() => [new CSS2DRenderer() as any as Renderer], []);
@@ -183,7 +189,19 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
   useEffect(() => {
     const frame = requestAnimationFrame(fitGraph);
     return () => cancelAnimationFrame(frame);
-  }, [fitGraph, graphType, isFullscreen]);
+  }, [fitGraph, graphType, fillWindow]);
+
+  useEffect(() => {
+    if (!graphOnly) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setGraphOnly(false);
+      controlsToggleRef.current?.focus();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [graphOnly]);
 
   const toggleGroup = (key: string) => setExpandedGroups(previous => {
     const next = new Set(previous);
@@ -494,7 +512,7 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
     setSelectedNode(node);
     setLinkedNodes(node.neighbors || []);
     setLinkedRelationships(node.links || []);
-    setBottomDrawerOpen(true);
+    setBottomDrawerOpen(!graphOnly);
   };
 
   const handleLinkClick = (link: CustomLink) => {
@@ -515,7 +533,7 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
       setLinkedNodes(linkedNodes);
       const linkedRelationships = [link];
       setLinkedRelationships(linkedRelationships);
-      setBottomDrawerOpen(true);
+      setBottomDrawerOpen(!graphOnly);
     }
   };
 
@@ -541,7 +559,7 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
     theme.palette.mode === "dark" ? "lightgray" : "gray";
 
   const renderNodeLabel = (node: CustomNode, ctx: CanvasRenderingContext2D) => {
-    if (!showLabels && !node.groupKey) return;
+    if (!showLabels) return;
 
     const label = node.name || "";
     const fontSize = 4;
@@ -620,9 +638,6 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
     }
   }, [theme.palette.text.primary, theme.palette.background.paper]);
 
-  const groupNodeThreeObject = useCallback((node: CustomNode) =>
-    node.groupKey ? nodeThreeObject(node) : undefined, [nodeThreeObject]);
-
   const linkThreeObject = useCallback((link: CustomLink) => {
     const sprite = new SpriteText(`${link.type}`);
     sprite.color = theme.palette.text.primary;
@@ -648,33 +663,57 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
   };
 
   return (
+    <FocusTrap open={graphOnly} disableRestoreFocus>
     <Box
       ref={containerRef}
       data-testid="graph-viewport"
+      role={graphOnly ? "dialog" : undefined}
+      aria-modal={graphOnly || undefined}
+      aria-label={graphOnly ? "Graph only view" : undefined}
       sx={{
-        height: isFullscreen ? "100dvh" : "100%",
+        height: fillWindow ? "100dvh" : "100%",
         width: "100%",
-        position: isFullscreen ? "fixed" : "relative",
+        position: fillWindow ? "fixed" : "relative",
         top: 0,
         left: 0,
-        zIndex: isFullscreen ? 1300 : "auto",
+        zIndex: fillWindow ? 1300 : "auto",
         overflow: "hidden",
         margin: 0,
         padding: 0,
         backgroundColor: getBackgroundColor(),
       }}
     >
-      <Box
+      <Button
+        ref={controlsToggleRef}
+        variant="contained"
+        size="small"
+        aria-expanded={!graphOnly}
+        startIcon={graphOnly ? <VisibilityOutlinedIcon /> : <VisibilityOffOutlinedIcon />}
+        onClick={() => {
+          if (!graphOnly) {
+            setRightDrawerOpen(false);
+            setBottomDrawerOpen(false);
+            setApiDrawerOpen(false);
+          }
+          setGraphOnly(previous => !previous);
+          controlsToggleRef.current?.focus();
+        }}
+        sx={{ position: "absolute", top: 10, right: 10, zIndex: 1401 }}
+      >
+        {graphOnly ? "Show controls" : "Hide controls"}
+      </Button>
+      {!graphOnly && <Box
         sx={{
           position: "absolute",
-          top: 10,
+          top: 58,
           right: 10,
           zIndex: 1400,
           display: "flex",
           flexDirection: "column",
           gap: 2,
           alignItems: "flex-end",
-          maxHeight: "calc(100% - 20px)",
+          maxHeight: "calc(100% - 68px)",
+          maxWidth: "calc(100% - 20px)",
           overflowY: "auto",
           paddingRight: 1,
           padding: 2,
@@ -940,10 +979,10 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
           }}
           onKeyDown={(event) => { if (event.key === "Enter") (event.target as HTMLInputElement).blur(); }}
         />
-      </Box>
+      </Box>}
 
       <APISearchDrawer
-        apiDrawerOpen={apiDrawerOpen}
+        apiDrawerOpen={!graphOnly && apiDrawerOpen}
         toggleDrawer={toggleApiDrawer}
         handleApiSearch={handleApiSearch}
         apiSearchResults={apiSearchResults}
@@ -958,7 +997,7 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
         setSearchTerm={setSearchTerm}
         handleSearch={handleSearch}
         searchResults={searchResults}
-        rightDrawerOpen={rightDrawerOpen}
+        rightDrawerOpen={!graphOnly && rightDrawerOpen}
         toggleDrawer={toggleDrawer}
         handleFocusButtonClick={handleFocusButtonClick}
         handleNodeClick={handleNodeClick}
@@ -967,7 +1006,7 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
       />
 
       <DetailDrawer
-        bottomDrawerOpen={bottomDrawerOpen}
+        bottomDrawerOpen={!graphOnly && bottomDrawerOpen}
         setBottomDrawerOpen={setBottomDrawerOpen}
         selectedNode={selectedNode}
         selectedRelationship={selectedRelationship}
@@ -996,7 +1035,7 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
             showHighlight ? getlinkDirectionalParticleColor : undefined
           }
           nodeCanvasObjectMode={(node) =>
-            showLabels || node.groupKey
+            showLabels
               ? "after"
               : showHighlight && highlightNodes.has(node) ? "before" : undefined
           }
@@ -1004,7 +1043,7 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
             if (showHighlight && highlightNodes.has(node)) {
               paintRing(node as CustomNode, ctx);
             }
-            if (showLabels || node.groupKey) {
+            if (showLabels) {
               renderNodeLabel(node as CustomNode, ctx);
             }
           }}
@@ -1062,8 +1101,7 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
           linkWidth={0}
           linkDirectionalParticles={get3DParticleCount}
           linkDirectionalParticleWidth={2}
-          nodeThreeObject={showLabels ? nodeThreeObject
-            : view.collapsedGroupCount > 0 ? groupNodeThreeObject as typeof nodeThreeObject : undefined}
+          nodeThreeObject={showLabels ? nodeThreeObject : undefined}
           nodeThreeObjectExtend={true}
           onNodeHover={showHighlight ? handleNodeHover : undefined}
           onLinkHover={showHighlight ? handleLinkHover : undefined}
@@ -1077,10 +1115,10 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
           linkPositionUpdate={showLinkLabels ? linkPositionUpdate : undefined}
         />
       )}
-      <Box
+      {!graphOnly && <Box
         sx={{
           position: "absolute",
-          top: 10,
+          top: 58,
           left: 10,
           zIndex: 1400,
           display: "flex",
@@ -1088,7 +1126,7 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
           alignItems: "flex-start",
           gap: 1,
           maxWidth: 280,
-          maxHeight: "calc(100% - 20px)",
+          maxHeight: "calc(100% - 68px)",
           overflowY: "auto",
           padding: 1,
           backgroundColor: theme.palette.background.paper,
@@ -1100,7 +1138,7 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
         <Typography variant="body2">Visible: {view.data.nodes.length} dots, {view.data.links.length} links</Typography>
         {view.collapsedGroupCount > 0 && <Typography variant="body2">
           Grouped view: {view.collapsedGroupCount} group dots, {view.data.nodes.length - view.collapsedGroupCount} individual nodes.
-          Click a named group to expand it.
+          Click a group to expand it.
         </Typography>}
         {groupMode !== "none" && <Button variant="contained" onClick={() => setGroupMode("none")}>
           Show individual nodes
@@ -1135,8 +1173,9 @@ const GraphViewer: React.FC<GraphViewerProps> = ({
         >
           Clear Query Results
         </Button>
-      </Box>
+      </Box>}
     </Box>
+    </FocusTrap>
   );
 };
 

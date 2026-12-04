@@ -1,5 +1,6 @@
 import React from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import GraphViewer from "./GraphViewer";
 import SpriteText from "three-spritetext";
 import { CSS2DObject, CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer";
@@ -7,6 +8,10 @@ import { createTheme, ThemeProvider } from "@mui/material";
 import { ThemeModeContext } from "../layout/ThemeModeContext";
 
 let mockGraphProps: any;
+let mockDetailDrawerProps: any;
+let mockSearchDrawerProps: any;
+let mockApiSearchDrawerProps: any;
+const mockGraphMount = jest.fn();
 const mockDistance = jest.fn();
 const mockReheat = jest.fn();
 const mockGraphApi = {
@@ -19,6 +24,7 @@ jest.mock("react-force-graph-3d", () => {
   const React = require("react");
   return React.forwardRef((props: any, ref: any) => {
     mockGraphProps = props;
+    React.useEffect(() => { mockGraphMount(); }, []);
     React.useImperativeHandle(ref, () => mockGraphApi);
     return null;
   });
@@ -27,6 +33,7 @@ jest.mock("react-force-graph-2d", () => {
   const React = require("react");
   return React.forwardRef((props: any, ref: any) => {
     mockGraphProps = props;
+    React.useEffect(() => { mockGraphMount(); }, []);
     React.useImperativeHandle(ref, () => mockGraphApi);
     return null;
   });
@@ -36,9 +43,9 @@ jest.mock("three/examples/jsm/renderers/CSS2DRenderer", () => ({
   CSS2DRenderer: jest.fn(),
   CSS2DObject: jest.fn(),
 }));
-jest.mock("./SearchDrawer", () => () => null);
-jest.mock("./DetailDrawer", () => () => null);
-jest.mock("./APISearchDrawer", () => () => null);
+jest.mock("./SearchDrawer", () => (props: any) => { mockSearchDrawerProps = props; return null; });
+jest.mock("./DetailDrawer", () => (props: any) => { mockDetailDrawerProps = props; return null; });
+jest.mock("./APISearchDrawer", () => (props: any) => { mockApiSearchDrawerProps = props; return null; });
 jest.mock("../api/agent", () => ({ Status: { check: () => new Promise(() => {}) } }));
 jest.mock("@mui/material", () => ({
   ...jest.requireActual("@mui/material"),
@@ -90,6 +97,8 @@ test("Large saved graphs open grouped with declaration links hidden", () => {
     links: [{ ...link, type: "DECLARES" }],
   };
   render(<GraphViewer {...props} data={data} hasCommunities totalEntities={4204} />);
+  expect(screen.getByLabelText("Show Node Labels")).not.toBeChecked();
+  expect(mockGraphProps.nodeThreeObject).toBeUndefined();
   expect(screen.getByRole("button", { name: "Show individual nodes" })).toBeInTheDocument();
   expect(mockGraphProps.graphData.nodes).toHaveLength(1);
   expect(mockGraphProps.graphData.links).toHaveLength(0);
@@ -206,24 +215,61 @@ test("Grouping is optional and individual nodes can be restored beside the count
   const group = mockGraphProps.graphData.nodes.find((node: any) => node.groupKey);
   expect(group.memberCount).toBe(2);
   expect(screen.getByText(/Grouped view: 1 group dots/)).toBeInTheDocument();
-  mockGraphProps.nodeThreeObject(group);
-  expect(mockGraphProps.nodeThreeObject(mockGraphProps.graphData.nodes.find((node: any) => !node.groupKey))).toBeUndefined();
+  expect(mockGraphProps.nodeThreeObject).toBeUndefined();
   fireEvent.click(screen.getByRole("button", { name: "Show individual nodes" }));
   expect(mockGraphProps.graphData.nodes).toHaveLength(3);
   expect(mockGraphProps.nodeThreeObject).toBeUndefined();
 });
 
-test("Group names are drawn in 2D when ordinary node labels are off", () => {
+test("Grouped and individual 3D node labels follow the label switch", () => {
+  const data = { nodes: [{ ...nodeA, type: "CASE" }, { ...nodeB, type: "CASE" },
+    { ...nodeA, id: "C", uuid: "c", type: "DOCUMENT" }], links: [] };
+  const { rerender } = render(<GraphViewer {...props} data={data} />);
+  fireEvent.click(screen.getByRole("button", { name: "Show group overview" }));
+  expect(mockGraphProps.nodeThreeObject).toBeUndefined();
+  expect(CSS2DObject).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByLabelText("Show Node Labels"));
+  mockGraphProps.graphData.nodes.forEach((node: any) => mockGraphProps.nodeThreeObject(node));
+  expect((CSS2DObject as unknown as jest.Mock).mock.calls.map(([element]) => element.textContent))
+    .toEqual(mockGraphProps.graphData.nodes.map((node: any) => node.name));
+
+  fireEvent.click(screen.getByLabelText("Show Node Labels"));
+  expect(mockGraphProps.nodeThreeObject).toBeUndefined();
+  rerender(<GraphViewer {...props} data={data} graphType="2d" />);
+  rerender(<GraphViewer {...props} data={data} />);
+  expect(screen.getByLabelText("Show Node Labels")).not.toBeChecked();
+  expect(mockGraphProps.nodeThreeObject).toBeUndefined();
+});
+
+test("Grouped and individual 2D node labels follow the label switch", () => {
   const data = { nodes: [{ ...nodeA, type: "CASE" }, { ...nodeB, type: "CASE" },
     { ...nodeA, id: "C", uuid: "c", type: "DOCUMENT" }], links: [] };
   render(<GraphViewer {...props} data={data} graphType="2d" />);
   fireEvent.click(screen.getByRole("button", { name: "Show group overview" }));
-  const group = mockGraphProps.graphData.nodes.find((node: any) => node.groupKey);
   const ctx = { measureText: () => ({ width: 40 }), beginPath: jest.fn(), moveTo: jest.fn(),
     lineTo: jest.fn(), quadraticCurveTo: jest.fn(), closePath: jest.fn(), fill: jest.fn(), fillText: jest.fn() };
-  expect(mockGraphProps.nodeCanvasObjectMode(group)).toBe("after");
-  mockGraphProps.nodeCanvasObject({ ...group, x: 0, y: 0 }, ctx);
-  expect(ctx.fillText).toHaveBeenCalledWith(group.name, 0, 0);
+  const nodes = mockGraphProps.graphData.nodes;
+  nodes.forEach((node: any) => {
+    expect(mockGraphProps.nodeCanvasObjectMode(node)).toBeUndefined();
+    mockGraphProps.nodeCanvasObject({ ...node, x: 0, y: 0 }, ctx);
+  });
+  expect(ctx.fillText).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByLabelText("Show Node Labels"));
+  nodes.forEach((node: any) => {
+    expect(mockGraphProps.nodeCanvasObjectMode(node)).toBe("after");
+    mockGraphProps.nodeCanvasObject({ ...node, x: 0, y: 0 }, ctx);
+    expect(ctx.fillText).toHaveBeenCalledWith(node.name, 0, 0);
+  });
+
+  ctx.fillText.mockClear();
+  fireEvent.click(screen.getByLabelText("Show Node Labels"));
+  nodes.forEach((node: any) => {
+    expect(mockGraphProps.nodeCanvasObjectMode(node)).toBeUndefined();
+    mockGraphProps.nodeCanvasObject({ ...node, x: 0, y: 0 }, ctx);
+  });
+  expect(ctx.fillText).not.toHaveBeenCalled();
 });
 
 test("Link type controls update the drawing without changing loaded counts", () => {
@@ -313,4 +359,108 @@ test("Both renderers use community colors for individual nodes", () => {
   expect(new Set(colors).size).toBe(2);
   rerender(<GraphViewer {...props} data={data} graphType="2d" />);
   expect(mockGraphProps.graphData.nodes.map((node: any) => mockGraphProps.nodeColor(node))).toEqual(colors);
+});
+
+test.each([
+  ["2d", false], ["3d", false], ["2d", true], ["3d", true],
+] as const)("Graph-only view hides and restores controls in %s with fullscreen=%s", (graphType, isFullscreen) => {
+  render(<GraphViewer {...props} graphType={graphType} isFullscreen={isFullscreen}
+    loadedFiles={[{ path: "entities.parquet", schema: "entity", rows: 2 }]} />);
+  const viewport = screen.getByTestId("graph-viewport");
+  const labels = screen.getByText("Show Node Labels");
+  const counts = screen.getByText("Loaded entities: 2000");
+  expect(labels).toBeVisible();
+  expect(counts).toBeVisible();
+  expect(screen.getByText("Loaded files (1)")).toBeVisible();
+  const graphData = mockGraphProps.graphData;
+
+  fireEvent.click(screen.getByRole("button", { name: "Hide controls" }));
+  const restore = screen.getByRole("button", { name: "Show controls" });
+  expect(restore).toBeVisible();
+  expect(restore).toHaveFocus();
+  expect(restore).toHaveAttribute("aria-expanded", "false");
+  expect(labels).not.toBeVisible();
+  expect(counts).not.toBeVisible();
+  expect(screen.queryByText("Loaded files (1)")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Search Nodes/Links" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Ask Query (Local/Global Search)" })).not.toBeInTheDocument();
+  expect(viewport).toHaveStyle({ position: "fixed", height: "100dvh" });
+  expect(screen.getByRole("dialog", { name: "Graph only view" })).toHaveAttribute("aria-modal", "true");
+  expect(mockGraphProps.graphData).toBe(graphData);
+
+  fireEvent.click(restore);
+  expect(screen.getByRole("button", { name: "Hide controls" })).toHaveFocus();
+  expect(screen.getByText("Show Node Labels")).toBeVisible();
+  expect(screen.getByText("Loaded entities: 2000")).toBeVisible();
+  expect(viewport).toHaveStyle({ position: isFullscreen ? "fixed" : "relative", height: isFullscreen ? "100dvh" : "100%" });
+  expect(mockGraphProps.graphData).toBe(graphData);
+  expect(mockGraphMount).toHaveBeenCalledTimes(1);
+  expect(props.onToggleFullscreen).not.toHaveBeenCalled();
+});
+
+test("Keyboard focus stays on the restore button while controls are hidden", () => {
+  render(<><button>Page navigation</button><GraphViewer {...props} /></>);
+  fireEvent.click(screen.getByRole("button", { name: "Hide controls" }));
+  const restore = screen.getByRole("button", { name: "Show controls" });
+  userEvent.tab();
+  expect(restore).toHaveFocus();
+  userEvent.tab({ shift: true });
+  expect(restore).toHaveFocus();
+  userEvent.keyboard("{Enter}");
+  expect(screen.getByRole("button", { name: "Hide controls" })).toHaveFocus();
+  expect(screen.getByText("Show Node Labels")).toBeVisible();
+});
+
+test("Escape restores controls and graph settings survive graph-only mode", () => {
+  render(<GraphViewer {...props} />);
+  fireEvent.click(screen.getByLabelText("Show Node Labels"));
+  fireEvent.click(screen.getByLabelText("Show Link Labels"));
+  fireEvent.click(screen.getByLabelText("Show RELATED links"));
+  act(() => mockGraphProps.onNodeClick(mockGraphProps.graphData.nodes[0]));
+  expect(mockDetailDrawerProps.bottomDrawerOpen).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Search Nodes/Links" }));
+  expect(mockSearchDrawerProps.rightDrawerOpen).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Ask Query (Local/Global Search)" }));
+  expect(mockApiSearchDrawerProps.apiDrawerOpen).toBe(true);
+  const graphData = mockGraphProps.graphData;
+
+  fireEvent.click(screen.getByRole("button", { name: "Hide controls" }));
+  expect(mockDetailDrawerProps.bottomDrawerOpen).toBe(false);
+  expect(mockSearchDrawerProps.rightDrawerOpen).toBe(false);
+  expect(mockApiSearchDrawerProps.apiDrawerOpen).toBe(false);
+  expect(mockGraphProps.nodeThreeObject).toBeDefined();
+  expect(mockGraphProps.linkThreeObject).toBeDefined();
+  fireEvent.keyDown(window, { key: "Enter" });
+  expect(screen.getByRole("button", { name: "Show controls" })).toBeVisible();
+  fireEvent.keyDown(window, { key: "Escape" });
+
+  expect(screen.getByRole("button", { name: "Hide controls" })).toHaveFocus();
+  expect(screen.getByLabelText("Show Node Labels")).toBeChecked();
+  expect(screen.getByLabelText("Show Link Labels")).toBeChecked();
+  expect(screen.getByLabelText("Show RELATED links")).not.toBeChecked();
+  expect(screen.getByText("Selected: A")).toBeVisible();
+  expect(mockDetailDrawerProps.bottomDrawerOpen).toBe(false);
+  expect(mockGraphProps.graphData).toBe(graphData);
+});
+
+test.each(["2d", "3d"] as const)("Graph-only %s allows group expansion and selection without opening drawers", graphType => {
+  const data = { nodes: [{ ...nodeA, type: "CASE" }, { ...nodeB, type: "CASE" },
+    { ...nodeA, id: "C", uuid: "c", type: "DOCUMENT" }], links: [link] };
+  render(<GraphViewer {...props} data={data} graphType={graphType} />);
+  fireEvent.click(screen.getByRole("button", { name: "Show group overview" }));
+  fireEvent.click(screen.getByRole("button", { name: "Hide controls" }));
+  const group = mockGraphProps.graphData.nodes.find((node: any) => node.groupKey);
+  act(() => mockGraphProps.onNodeClick(group));
+  expect(mockGraphProps.graphData.nodes).toHaveLength(3);
+  expect(mockDetailDrawerProps.bottomDrawerOpen).toBe(false);
+  act(() => mockGraphProps.onLinkClick(mockGraphProps.graphData.links[0]));
+  expect(mockDetailDrawerProps.selectedRelationship.id).toBe("ab");
+  expect(mockDetailDrawerProps.bottomDrawerOpen).toBe(false);
+  act(() => mockGraphProps.onNodeClick(mockGraphProps.graphData.nodes[0]));
+  expect(mockDetailDrawerProps.bottomDrawerOpen).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Show controls" }));
+  expect(screen.getByText("Selected: A")).toBeVisible();
+  expect(mockDetailDrawerProps.bottomDrawerOpen).toBe(false);
+  act(() => mockGraphProps.onNodeClick(mockGraphProps.graphData.nodes[0]));
+  expect(mockDetailDrawerProps.bottomDrawerOpen).toBe(true);
 });
